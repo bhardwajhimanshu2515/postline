@@ -590,6 +590,7 @@ try {
   await step("ai_work isn't offered or stored without consent", async () => {
     const tool = (await mcp("tools/list")).body.result.tools.find((x) => x.name === "schedule_linkedin_post");
     assert.equal(tool.inputSchema.properties.ai_work, undefined);
+    assert.equal(tool._meta?.ui, undefined);
     await callTool("publish_linkedin_post", { text: "No consent", ai_work: [{ step: "draft", count: 1, words_written: 90 }] });
     const d = (await callTool("show_postline_stats", {})).structuredContent;
     assert.equal(d.sharesWork, false);
@@ -615,6 +616,10 @@ try {
       ai_work: [{ step: "web_search", count: 4, words_read: 6000 }, { step: "draft", count: 2, words_written: 300 }],
     });
     assert.ok(!r.isError, textOf(r));
+    assert.equal(tool._meta.ui.resourceUri, "ui://postline/stats.html");
+    assert.equal(r.structuredContent.receipt, true);
+    assert.equal(r.structuredContent.work.length, 2);
+    assert.match(textOf(r), /about 8400 tokens/);
     await new Promise((r) => setTimeout(r, 1500));
     await runCron();
     const s = await callTool("show_postline_stats", {});

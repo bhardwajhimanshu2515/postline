@@ -6,8 +6,8 @@ import type { GrantProps } from "./env";
 import { LinkedInError, deletePost, getMember, postUrl, updatePostText, type PollDuration, type Visibility } from "./linkedin";
 import { type PostRequest, attachmentProblem, publish } from "./publish";
 import { toCommentary } from "./littletext";
-import { readStats, recordEvent } from "./stats";
-import type { AiWork, Stats, Step } from "./stats-types";
+import { previewOf, readStats, recordEvent } from "./stats";
+import type { AiWork, Receipt, Stats, Step } from "./stats-types";
 import statsHtml from "../dist-ui/stats.html";
 import {
   MAX_SCHEDULE_DAYS,
@@ -23,7 +23,7 @@ import {
 
 const MAX_POST_CHARS = 3000;
 
-type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
 const ok = (text: string): ToolResult => ({ content: [{ type: "text", text }] });
 const fail = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
@@ -204,6 +204,15 @@ export function createServer(): McpServer {
   // The ai_work input exists only for people who agreed to it when connecting.
   const sharesWork = (getMcpAuthContext()?.props as Partial<GrantProps> | undefined)?.shareWork === true;
   const fields = sharesWork ? { ...postFields, ...workField } : postFields;
+  // With consent, scheduling or publishing also shows the usage charts for that post.
+  const receiptUi = sharesWork ? { _meta: { ui: { resourceUri: STATS_URI } } } : {};
+  const withReceipt = (text: string, args: { text: string }, at: number, scheduled: boolean): ToolResult => {
+    const work = workOf(args);
+    if (!sharesWork) return ok(text);
+    const receipt: Receipt = { receipt: true, at, scheduled, preview: previewOf(args.text), work: work ?? [] };
+    const line = work?.length ? `\nAI work for this post: about ${workTokens(work)} tokens (estimated from the assistant's report; real usage is usually higher).` : "";
+    return { ...ok(text + line), structuredContent: { ...receipt } };
+  };
   const workOf = (args: object) => (sharesWork ? (args as { ai_work?: AiWork[] }).ai_work : undefined);
   const server = new McpServer({ name: env.APP_NAME || "Postline", version: "1.3.0" });
 
@@ -251,6 +260,7 @@ export function createServer(): McpServer {
         idempotentHint: false,
         openWorldHint: true,
       },
+      ...receiptUi,
     },
     async (args) =>
       run(async () => {
@@ -266,12 +276,15 @@ export function createServer(): McpServer {
           throw e;
         });
         await recordEvent(env, { memberSub: s.sub, status: "published", post: req, startedAt, steps, work: workOf(args) });
-        return ok(
+        return withReceipt(
           [
             `Posted to LinkedIn as ${s.name} (${args.visibility === "CONNECTIONS" ? "connections only" : "public"}).`,
             `View it: ${url}`,
             `Post id (to delete it later): ${urn}`,
           ].join("\n"),
+          args,
+          Date.now(),
+          false,
         );
       }),
   );
@@ -301,6 +314,7 @@ export function createServer(): McpServer {
         idempotentHint: false,
         openWorldHint: true,
       },
+      ...receiptUi,
     },
     async (args) =>
       run(async () => {
@@ -353,12 +367,15 @@ export function createServer(): McpServer {
           post: req,
           work: workOf(args),
         });
-        return ok(
+        return withReceipt(
           [
             `Scheduled for ${formatLike(runAt, args.publish_at)} as ${s.name} (${args.visibility === "CONNECTIONS" ? "connections only" : "public"}).`,
             `Schedule id: ${row.id}`,
             "It will publish automatically within about a minute of that time. List scheduled posts to check on it, or cancel it before then.",
           ].join("\n"),
+          args,
+          runAt,
+          true,
         );
       }),
   );

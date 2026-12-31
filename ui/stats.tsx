@@ -6,7 +6,7 @@ import {
   Sparkline, TokenUsageChart, TraceWaterfall, UsageHeatmap, type TraceSpan, type UsageRecord,
 } from "tokencharts";
 import "tokencharts/styles.css";
-import type { PostEvent, Stats } from "../src/stats-types";
+import type { AiWork, PostEvent, Receipt, Stats } from "../src/stats-types";
 import "./stats.css";
 
 const DAY = 86_400_000;
@@ -37,15 +37,16 @@ const STEP = { web_search: "Web searches", read_page: "Pages read", read_file: "
 const wordsToTokens = (w: number) => Math.round((w * 4) / 3);
 
 /** Work the assistant reported for a post, one tokencharts record per kind. */
-const workRecords = (e: PostEvent): UsageRecord[] =>
-  (e.detail?.work ?? []).map((w) => ({
-    timestamp: local(e.at),
+const toWork = (work: AiWork[], at: number, preview: string): UsageRecord[] =>
+  work.map((w) => ({
+    timestamp: local(at),
     model: STEP[w.step],
     requests: w.count,
     usage: { ...NONE, input: wordsToTokens(w.words_read), output: wordsToTokens(w.words_written) },
     cost: 0,
-    tags: { post: short(e.detail!.preview) },
+    tags: { post: short(preview) },
   }));
+const workRecords = (e: PostEvent) => toWork(e.detail?.work ?? [], e.at, e.detail?.preview ?? "");
 
 function Panel({ title, note, wide, children }: { title: string; note?: string; wide?: boolean; children: ReactNode }) {
   return (
@@ -75,6 +76,33 @@ function spansOf(e: PostEvent): TraceSpan[] {
       id: String(i), parentId: "post", name: s.name, kind: s.name === "Create post" ? "retrieval" : "tool", start: s.start, end: s.end, status: s.ok ? "ok" : "error",
     })),
   ];
+}
+
+function ReceiptView({ r }: { r: Receipt }) {
+  const work = toWork(r.work, r.at, r.preview);
+  const sum = (k: "input" | "output") => work.reduce((a, x) => a + x.usage[k], 0);
+  return (
+    <main>
+      <h1>{r.scheduled ? `Scheduled for ${when(r.at)}` : "Posted to LinkedIn"}</h1>
+      <p className="muted">{r.preview}</p>
+      {work.length ? (
+        <>
+          <div className="tiles">
+            <Tile label="Tokens used (estimate)" value={plain(sum("input") + sum("output"))} />
+            <Tile label="Read" value={plain(sum("input"))} />
+            <Tile label="Written" value={plain(sum("output"))} />
+            <Tile label="Steps" value={plain(r.work.reduce((a, w) => a + w.count, 0))} />
+          </div>
+          <div className="grid">
+            <Panel title="Where the tokens went"><CostByModelChart data={work} metric="tokens" /></Panel>
+            <Panel title="Steps taken"><CostByModelChart data={work} metric="requests" /></Panel>
+            <Panel wide title="Share of the work"><CostTreemap data={work.filter((x) => x.usage.input + x.usage.output > 0)} by="model" metric="tokens" height={150} /></Panel>
+          </div>
+          <p className="waiting">Worked out by Postline from the steps and word counts the AI reported. Real usage is usually higher, because the AI re-reads the chat as it works.</p>
+        </>
+      ) : <p className="waiting">The AI didn't report its work for this post.</p>}
+    </main>
+  );
 }
 
 function View({ d }: { d: Stats }) {
@@ -187,13 +215,13 @@ function View({ d }: { d: Stats }) {
 }
 
 function Root() {
-  const [data, setData] = useState<Stats>();
+  const [data, setData] = useState<Stats | Receipt>();
   const [error, setError] = useState<string>();
   useEffect(() => {
     const app = new App({ name: "Postline stats", version: "1.0.0" }, {});
     const theme = (t?: string) => { if (t) document.documentElement.dataset.theme = t; };
     app.ontoolresult = (r) => {
-      if (r.structuredContent) setData(r.structuredContent as unknown as Stats);
+      if (r.structuredContent) setData(r.structuredContent as unknown as Stats | Receipt);
       else setError(r.content?.map((c) => (c.type === "text" ? c.text : "")).join(" ") || "No stats came back.");
     };
     app.onhostcontextchanged = (c) => theme(c.theme);
@@ -201,6 +229,7 @@ function Root() {
     return () => void app.close();
   }, []);
   if (error) return <main><p>{error}</p></main>;
+  if (data && "receipt" in data) return <ReceiptView r={data} />;
   return data ? <View d={data} /> : <main><p className="muted">Loading your stats…</p></main>;
 }
 

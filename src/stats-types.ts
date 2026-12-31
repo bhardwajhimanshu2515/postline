@@ -45,6 +45,16 @@ export interface PostEvent {
   detail: PostDetail | null;
 }
 
+/** Shown in the chat straight after a post is scheduled or published. */
+export interface Receipt {
+  receipt: true;
+  /** When it goes out (scheduled) or went out (published), epoch ms. */
+  at: number;
+  scheduled: boolean;
+  preview: string;
+  work: AiWork[];
+}
+
 export interface Stats {
   days: number;
   generatedAt: number;
