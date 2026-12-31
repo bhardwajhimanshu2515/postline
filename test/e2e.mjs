@@ -550,12 +550,16 @@ try {
     assert.equal(d.retried, 1);
     assert.ok(d.upcoming.some((u) => u.preview === "Far away post"));
     const ev = d.events.filter((e) => e.status === "published");
-    assert.ok(ev.every((e) => e.textTokens > 0 && e.durationMs >= 0));
+    assert.ok(ev.every((e) => e.detail.tokens.body > 0 && e.durationMs >= 0 && e.detail.steps.at(-1).name === "Create post"));
     assert.ok(ev.some((e) => e.format === "poll") && ev.some((e) => e.format === "carousel"));
     assert.equal(d.events.filter((e) => e.status === "published" && e.format === "unknown").length, 0, "no post counted twice");
     assert.match(textOf(r), /not the assistant's usage/);
     assert.ok(!JSON.stringify(d).includes("li-token"));
-    assert.ok(!JSON.stringify(d.events).includes("Quick poll"), "post text isn't kept");
+    const esc = ev.find((e) => e.detail.hashtags.length === 2);
+    assert.deepEqual(esc.detail.hashtags, ["#frontend", "#WebDev"]);
+    assert.ok(!JSON.stringify(d.events).includes("{ok}"), "the full text isn't kept");
+    assert.deepEqual(ev.find((e) => e.format === "images").detail.steps.map((x) => x.name).sort(), ["Create post", "Upload image 1", "Upload image 2", "Upload image 3"]);
+    assert.ok(d.events.some((e) => e.status === "failed" && e.detail.steps.some((x) => !x.ok)), "failed step is marked");
     const tool = (await mcp("tools/list")).body.result.tools.find((t) => t.name === "show_postline_stats");
     assert.equal(tool._meta.ui.resourceUri, "ui://postline/stats.html");
     const res = (await mcp("resources/read", { uri: tool._meta.ui.resourceUri })).body.result.contents[0];

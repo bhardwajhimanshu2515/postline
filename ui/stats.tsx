@@ -1,107 +1,154 @@
 import { App } from "@modelcontextprotocol/ext-apps";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { LatencyChart, TokenUsageChart, type UsageRecord } from "tokencharts";
+import {
+  CostByModelChart, CostTreemap, LatencyChart, RateLimitMeter,
+  Sparkline, TokenUsageChart, TraceWaterfall, UsageHeatmap, type TraceSpan, type UsageRecord,
+} from "tokencharts";
 import "tokencharts/styles.css";
 import type { PostEvent, Stats } from "../src/stats-types";
 import "./stats.css";
 
 const DAY = 86_400_000;
+const MAX_CHARS = 3000; // LinkedIn's post length
+const DAILY_LIMIT = 150; // LinkedIn's requests per member per day
 // tokencharts groups by UTC day; shift times so days match the viewer's clock.
 const local = (ms: number) => ms - new Date(ms).getTimezoneOffset() * 60_000;
 const dayOf = (ms: number) => Math.floor(local(ms) / DAY);
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-
-const STATUSES = ["published", "retried", "failed"] as const;
 const LABEL = { published: "Published", retried: "Retried", failed: "Failed" };
+const FORMAT: Record<string, string> = { text: "Text", image: "Image", images: "Images", video: "Video", carousel: "Carousel", poll: "Poll", link: "Link card", reshare: "Reshare", unknown: "Not recorded" };
+const plain = (v: number) => Math.round(v).toLocaleString("en-US");
+const short = (t: string) => (t.length > 24 ? `${t.slice(0, 22).trimEnd()}…` : t);
 
+const NONE = { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 };
+/** One post as a tokencharts record: main text, hashtags and links take three of its token slots. */
 const toRecord = (e: PostEvent): UsageRecord => ({
   timestamp: local(e.at),
-  model: e.format,
-  usage: { input: 0, cachedInput: 0, cacheWrite: 0, output: e.textTokens ?? 0, reasoning: 0 },
+  model: FORMAT[e.format] ?? e.format,
+  usage: e.detail ? { ...NONE, input: e.detail.tokens.body, cachedInput: e.detail.tokens.hashtags, cacheWrite: e.detail.tokens.links } : NONE,
+  cost: 0, // posting to LinkedIn is free
   latencyMs: e.durationMs ?? undefined,
   status: e.status === "published" ? "ok" : "error",
+  tags: { post: short(e.detail?.preview ?? "Not recorded") },
 });
 
-function PostsPerDay({ d }: { d: Stats }) {
-  const last = dayOf(d.generatedAt);
-  const days = Array.from({ length: d.days }, (_, i) => last - d.days + 1 + i);
-  const counts = days.map((day) => {
-    const on = d.events.filter((e) => dayOf(e.at) === day);
-    return { published: 0, retried: 0, failed: 0, ...Object.fromEntries(STATUSES.map((s) => [s, on.filter((e) => e.status === s).length])) };
-  });
-  const max = Math.max(1, ...counts.map((c) => c.published + c.retried + c.failed));
-  const name = (day: number) => new Date(day * DAY).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
-  const every = Math.ceil(days.length / 5);
+function Panel({ title, note, wide, children }: { title: string; note?: string; wide?: boolean; children: ReactNode }) {
   return (
-    <section>
-      <h2>Posts per day</h2>
-      <div className="days" role="img" aria-label={`${d.published} published, ${d.retried} retried and ${d.failed} failed in ${d.days} days`}>
-        {counts.map((c, i) => (
-          <div className="day" key={days[i]} title={`${name(days[i])}: ${STATUSES.map((s) => `${c[s]} ${s}`).join(", ")}`}>
-            {STATUSES.filter((s) => c[s]).map((s) => <i key={s} className={s} style={{ height: `${(c[s] / max) * 92}%` }} />)}
-            {!c.published && !c.retried && !c.failed && <i className="none" />}
-          </div>
-        ))}
-      </div>
-      <div className="axis" aria-hidden>
-        {days.map((day, i) => <span key={day}>{(days.length - 1 - i) % every === 0 ? name(day) : ""}</span>)}
-      </div>
-      <div className="legend">{STATUSES.map((s) => <span key={s}><i className={s} />{LABEL[s]}</span>)}</div>
+    <section className={wide ? "wide" : undefined}>
+      <h2>{title}</h2>
+      {note && <p className="muted">{note}</p>}
+      <div className="chart">{children}</div>
     </section>
   );
+}
+
+function Tile({ label, value, trend, bad }: { label: string; value: string; trend?: number[]; bad?: boolean }) {
+  return (
+    <div className={bad ? "bad" : undefined}>
+      <div><b>{value}</b>{trend?.some(Boolean) && <Sparkline values={trend} width={64} height={24} />}</div>
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function spansOf(e: PostEvent): TraceSpan[] {
+  const steps = e.detail!.steps;
+  const end = Math.max(e.durationMs ?? 0, ...steps.map((s) => s.end));
+  return [
+    { id: "post", name: "Publish", kind: "agent", start: 0, end, status: e.status === "published" ? "ok" : "error" },
+    ...steps.map((s, i): TraceSpan => ({
+      id: String(i), parentId: "post", name: s.name, kind: s.name === "Create post" ? "retrieval" : "tool", start: s.start, end: s.end, status: s.ok ? "ok" : "error",
+    })),
+  ];
 }
 
 function View({ d }: { d: Stats }) {
   const start = local(d.generatedAt - (d.days - 1) * DAY);
   const end = local(d.generatedAt);
-  const sized = d.events.filter((e) => e.status === "published" && e.textTokens !== null);
-  const timed = d.events.filter((e) => e.status === "published" && e.durationMs !== null);
-  const unsized = d.published - sized.length;
+  const last = dayOf(d.generatedAt);
+  const perDay = (value: (e: PostEvent) => number) =>
+    Array.from({ length: d.days }, (_, i) => d.events.filter((e) => dayOf(e.at) === last - d.days + 1 + i).reduce((a, e) => a + value(e), 0));
+  const published = d.events.filter((e) => e.status === "published");
+  const sized = published.filter((e) => e.detail);
+  const tokensOf = (e: PostEvent) => (e.detail ? e.detail.tokens.body + e.detail.tokens.hashtags + e.detail.tokens.links : 0);
+  const total = sized.reduce((a, e) => a + tokensOf(e), 0);
+  const timed = published.filter((e) => e.durationMs !== null);
+  const latest = sized.at(-1);
+  const traced = d.events.filter((e) => e.detail?.steps.length).at(-1);
+  const hashtags = sized.flatMap((e) => e.detail!.hashtags.map((h): UsageRecord => ({ ...toRecord(e), latencyMs: undefined, tags: { hashtag: h } })));
   const errors = d.events.filter((e) => e.error).slice(-5).reverse();
-  const daysLeft = Math.floor((d.signInExpiresAt - d.generatedAt) / DAY);
+  const daysLeft = Math.max(0, Math.floor((d.signInExpiresAt - d.generatedAt) / DAY));
+  const missing = published.length - sized.length;
   return (
     <main>
       <h1>Postline stats</h1>
       <p className="muted">{d.account} on LinkedIn, last {d.days} days</p>
       <div className="tiles">
-        <div><b>{d.published}</b><span>Published</span></div>
-        <div className={d.failed ? "bad" : ""}><b>{d.failed}</b><span>Failed</span></div>
-        <div><b>{d.retried}</b><span>Retried</span></div>
-        <div><b>{d.upcoming.length}</b><span>Scheduled</span></div>
+        <Tile label="Published" value={plain(d.published)} trend={perDay((e) => (e.status === "published" ? 1 : 0))} />
+        <Tile label={d.retried ? `Failed (${d.retried} retried)` : "Failed"} value={plain(d.failed)} trend={perDay((e) => (e.status === "failed" ? 1 : 0))} bad={d.failed > 0} />
+        <Tile label="Text tokens (estimate)" value={sized.length ? plain(total) : "–"} trend={perDay((e) => (e.status === "published" ? tokensOf(e) : 0))} />
+        <Tile label="Scheduled" value={plain(d.upcoming.length)} />
       </div>
-      {daysLeft < 10 && <p className="muted">Your LinkedIn sign-in ends in {Math.max(0, daysLeft)} days. Reconnect to keep scheduling.</p>}
-      <PostsPerDay d={d} />
-      <div className="two">
-        <section>
-          <h2>Post text size</h2>
-          {sized.length ? (
-            <TokenUsageChart data={sized.map(toRecord)} start={start} end={end} height={190} kinds={["output"]} labels={{ output: "Post text (estimated tokens)" }} />
-          ) : <div className="empty">Appears after your next post.</div>}
-          <p className="muted">
-            Estimated from the text length. It isn't the AI assistant's token usage, which Postline can't see.
-            {unsized > 0 && sized.length > 0 && ` ${unsized} older ${unsized === 1 ? "post has" : "posts have"} no estimate.`}
-          </p>
+      {daysLeft < 10 && <p className="notice">Your LinkedIn sign-in ends in {daysLeft} {daysLeft === 1 ? "day" : "days"}. Reconnect Postline to keep scheduling.</p>}
+
+      <div className="grid">
+        {sized.length > 0 && (
+          <Panel wide title="Post size per day" note={`Tokens estimated from the text. This isn't the AI assistant's own usage, which Postline can't see.${missing ? ` ${missing} earlier ${missing === 1 ? "post isn't" : "posts aren't"} included.` : ""}`}>
+            <TokenUsageChart data={sized.map(toRecord)} start={start} end={end} height={210} labels={{ input: "Main text", cachedInput: "Hashtags", cacheWrite: "Links" }} />
+          </Panel>
+        )}
+        {sized.length > 1 && (
+          <Panel title="Share of text by post" note="Each box is a post. Bigger means longer text.">
+            <CostTreemap data={sized.map(toRecord)} by="tag:post" metric="tokens" limit={12} height={240} />
+          </Panel>
+        )}
+        {hashtags.length > 0 && (
+          <Panel title="Top hashtags" note="Number of posts using each one.">
+            <CostByModelChart data={hashtags} by="tag:hashtag" metric="requests" limit={7} />
+          </Panel>
+        )}
+        {sized.length > 1 && (
+          <Panel title="Longest posts" note="Estimated tokens.">
+            <CostByModelChart data={sized.map(toRecord)} by="tag:post" metric="tokens" limit={7} />
+          </Panel>
+        )}
+        <Panel title="Publishing calendar" note="Posts published each day.">
+          <UsageHeatmap data={published.map(toRecord)} metric="requests" start={start} end={end} cellSize={16} />
+        </Panel>
+        <Panel title="Limits">
+          <RateLimitMeter
+            limits={[
+              ...(latest ? [{ label: "Characters in your latest post", used: latest.detail!.chars.body + latest.detail!.chars.hashtags + latest.detail!.chars.links, limit: MAX_CHARS, format: plain }] : []),
+              { label: "Posts today, of LinkedIn's daily limit", used: d.events.filter((e) => dayOf(e.at) === last).length, limit: DAILY_LIMIT, format: plain },
+              { label: "Days used of your 60-day sign-in", used: Math.max(0, 60 - daysLeft), limit: 60, format: plain },
+            ]}
+          />
+        </Panel>
+        {timed.length > 0 && (
+          <Panel title="Time to publish" note="Typical (p50) and slowest (p95), uploads included.">
+            <LatencyChart data={timed.map(toRecord)} granularity="day" start={start} end={end} height={200} percentiles={[50, 95]} />
+          </Panel>
+        )}
+        {traced && (
+          <Panel wide title="Latest post, step by step" note={`${traced.detail!.preview} (${when(traced.at)})`}>
+            <TraceWaterfall spans={spansOf(traced)} hideStats hideLegend highlightMostExpensive={false} />
+          </Panel>
+        )}
+        <section className={d.upcoming.length ? undefined : "wide"}>
+          <h2>Errors</h2>
+          {errors.length ? (
+            <ul>{errors.map((e, i) => <li key={i}><span className="when">{when(e.at)}</span>{LABEL[e.status]}: {e.error}</li>)}</ul>
+          ) : <p className="muted">No errors in this period.</p>}
         </section>
-        <section>
-          <h2>Time to publish</h2>
-          {timed.length ? (
-            <LatencyChart data={timed.map(toRecord)} granularity="day" start={start} end={end} height={190} percentiles={[50, 95]} />
-          ) : <div className="empty">Appears after your next post.</div>}
-        </section>
+        {d.upcoming.length > 0 && (
+          <section>
+            <h2>Coming up</h2>
+            <ul>{d.upcoming.slice(0, 5).map((u, i) => <li key={i}><span className="when">{when(u.at)}</span>{u.preview}</li>)}</ul>
+          </section>
+        )}
       </div>
-      <section>
-        <h2>Errors</h2>
-        {errors.length ? (
-          <ul>{errors.map((e, i) => <li key={i}><span className="when">{when(e.at)}</span>{LABEL[e.status]}: {e.error}</li>)}</ul>
-        ) : <p className="muted">No errors in this period.</p>}
-      </section>
-      {d.upcoming.length > 0 && (
-        <section>
-          <h2>Coming up</h2>
-          <ul>{d.upcoming.slice(0, 5).map((u, i) => <li key={i}><span className="when">{when(u.at)}</span>{u.preview}</li>)}</ul>
-        </section>
-      )}
+      {(!timed.length || !traced) && <p className="waiting">Time to publish and the step-by-step timeline appear after your next post.</p>}
     </main>
   );
 }

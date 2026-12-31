@@ -8,6 +8,7 @@ import {
   uploadVideoFromUrl,
 } from "./linkedin";
 import { toCommentary } from "./littletext";
+import type { Step } from "./stats-types";
 
 /** Everything needed to publish one post. Shared by "post now" and the scheduler. */
 export interface PostRequest {
@@ -55,20 +56,34 @@ export async function publish(
   version: string,
   memberSub: string,
   req: PostRequest,
+  /** Filled with the timing of each step, for the stats view. */
+  steps: Step[] = [],
 ): Promise<{ urn: string; url: string }> {
+  const t0 = Date.now();
+  const timed = async <T>(name: string, work: Promise<T>): Promise<T> => {
+    const start = Date.now() - t0;
+    try {
+      const value = await work;
+      steps.push({ name, start, end: Date.now() - t0, ok: true });
+      return value;
+    } catch (e) {
+      steps.push({ name, start, end: Date.now() - t0, ok: false });
+      throw e;
+    }
+  };
   const authorUrn = `urn:li:person:${memberSub}`;
-  const imageUrn = req.image_url ? await uploadImageFromUrl(token, version, authorUrn, req.image_url) : undefined;
-  const documentUrn = req.document_url ? await uploadDocumentFromUrl(token, version, authorUrn, req.document_url) : undefined;
-  const videoUrn = req.video_url ? await uploadVideoFromUrl(token, version, authorUrn, req.video_url) : undefined;
+  const imageUrn = req.image_url ? await timed("Upload image", uploadImageFromUrl(token, version, authorUrn, req.image_url)) : undefined;
+  const documentUrn = req.document_url ? await timed("Upload PDF", uploadDocumentFromUrl(token, version, authorUrn, req.document_url)) : undefined;
+  const videoUrn = req.video_url ? await timed("Upload video", uploadVideoFromUrl(token, version, authorUrn, req.video_url)) : undefined;
   const multiImage = req.image_urls?.length
     ? await Promise.all(
         req.image_urls.map(async (u, i) => ({
-          urn: await uploadImageFromUrl(token, version, authorUrn, u),
+          urn: await timed(`Upload image ${i + 1}`, uploadImageFromUrl(token, version, authorUrn, u)),
           altText: req.image_alt_texts?.[i],
         })),
       )
     : undefined;
-  const urn = await createPost(token, version, {
+  const urn = await timed("Create post", createPost(token, version, {
     authorUrn,
     commentary: toCommentary(req.text),
     visibility: req.visibility,
@@ -82,6 +97,6 @@ export async function publish(
       : undefined,
     reshareOf: req.reshare_of,
     article: req.link_url ? { url: req.link_url, title: req.link_title!, description: req.link_description } : undefined,
-  });
+  }));
   return { urn, url: postUrl(urn) };
 }

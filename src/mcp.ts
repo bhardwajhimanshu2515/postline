@@ -7,7 +7,7 @@ import { LinkedInError, deletePost, getMember, postUrl, updatePostText, type Pol
 import { type PostRequest, attachmentProblem, publish } from "./publish";
 import { toCommentary } from "./littletext";
 import { readStats, recordEvent } from "./stats";
-import type { Stats } from "./stats-types";
+import type { Stats, Step } from "./stats-types";
 import statsHtml from "../dist-ui/stats.html";
 import {
   MAX_SCHEDULE_DAYS,
@@ -165,14 +165,14 @@ const APP_MIME = "text/html;profile=mcp-app";
 
 /** Plain-text version, for apps that can't show the charts. */
 function describeStats(d: Stats): string {
-  const tokens = d.events.filter((e) => e.status === "published" && e.textTokens !== null);
+  const tokens = d.events.filter((e) => e.status === "published" && e.detail);
   const times = d.events.flatMap((e) => (e.status === "published" && e.durationMs !== null ? [e.durationMs] : [])).sort((a, b) => a - b);
   const lines = [
     `Last ${d.days} days for ${d.account}: ${d.published} published, ${d.failed} failed, ${d.retried} retried. ${d.upcoming.length} scheduled.`,
   ];
   if (times.length) lines.push(`Median time to publish: ${(times[Math.floor((times.length - 1) / 2)] / 1000).toFixed(1)} s.`);
   if (tokens.length) {
-    lines.push(`Post text: about ${tokens.reduce((a, e) => a + e.textTokens!, 0)} tokens across ${tokens.length} posts (estimated from length; not the assistant's usage).`);
+    lines.push(`Post text: about ${tokens.reduce((a, e) => a + e.detail!.tokens.body + e.detail!.tokens.hashtags + e.detail!.tokens.links, 0)} tokens across ${tokens.length} posts (estimated from length; not the assistant's usage).`);
   }
   for (const e of d.events.filter((e) => e.error).slice(-5)) lines.push(`${new Date(e.at).toISOString().slice(0, 16)}Z ${e.status}: ${e.error}`);
   return lines.join("\n");
@@ -232,13 +232,14 @@ export function createServer(): McpServer {
         const req = toRequest(args);
         if (typeof req === "string") return fail(req);
         const startedAt = Date.now();
+        const steps: Step[] = [];
         await ensureSchema(env).catch(() => undefined); // stats only; posting doesn't need it
-        const { urn, url } = await publish(s.linkedinToken, env.LINKEDIN_VERSION, s.sub, req).catch(async (e) => {
+        const { urn, url } = await publish(s.linkedinToken, env.LINKEDIN_VERSION, s.sub, req, steps).catch(async (e) => {
           const error = e instanceof LinkedInError ? e.message : "Unexpected error while publishing.";
-          await recordEvent(env, { memberSub: s.sub, status: "failed", post: req, startedAt, error });
+          await recordEvent(env, { memberSub: s.sub, status: "failed", post: req, startedAt, steps, error });
           throw e;
         });
-        await recordEvent(env, { memberSub: s.sub, status: "published", post: req, startedAt });
+        await recordEvent(env, { memberSub: s.sub, status: "published", post: req, startedAt, steps });
         return ok(
           [
             `Posted to LinkedIn as ${s.name} (${args.visibility === "CONNECTIONS" ? "connections only" : "public"}).`,
@@ -401,8 +402,8 @@ export function createServer(): McpServer {
     {
       title: "Show posting stats",
       description:
-        "Shows charts in the chat for the user's recent posts made with this connector: published, failed and retried attempts, errors, time to publish, upcoming posts and the estimated size of the post text in tokens. The token figure is estimated from the text's length. It is NOT the number of tokens the AI assistant used, which this connector can't see; never present it as that.",
-      inputSchema: z.object({ days: z.number().int().min(1).max(30).default(14).describe("How many days back to show, 1 to 30.") }),
+        "Shows charts in the chat for the user's recent posts made with this connector: a publishing calendar, estimated post size in tokens, top hashtags, how much of LinkedIn's length limit posts use, daily limit, time to publish, a step-by-step timeline of the latest post, errors and upcoming posts. The token figure is estimated from the text's length. It is NOT the number of tokens the AI assistant used, which this connector can't see; never present it as that.",
+      inputSchema: z.object({ days: z.number().int().min(1).max(30).default(7).describe("How many days back to show, 1 to 30.") }),
       annotations: { title: "Show posting stats", readOnlyHint: true, openWorldHint: false },
       _meta: { ui: { resourceUri: STATS_URI } },
     },

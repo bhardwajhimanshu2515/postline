@@ -5,7 +5,8 @@
  */
 import { LinkedInError } from "./linkedin";
 import { type PostRequest, publish } from "./publish";
-import { EVENTS_SCHEMA, recordEvent } from "./stats";
+import { EVENTS_SCHEMA, previewOf, recordEvent } from "./stats";
+import type { Step } from "./stats-types";
 
 export const MAX_SCHEDULE_DAYS = 59;
 
@@ -118,10 +119,6 @@ export function ensureSchema(env: Env): Promise<void> {
 // ---------------------------------------------------------------- store
 
 const newId = () => `sp_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-const previewOf = (text: string) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > 80 ? `${flat.slice(0, 77)}…` : flat;
-};
 
 export async function createScheduled(
   env: Env,
@@ -249,15 +246,16 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
   for (const row of due) {
     const startedAt = Date.now();
     let post: PostRequest | undefined;
+    const steps: Step[] = [];
     const record = (status: "published" | "failed" | "retried", error?: string) =>
-      post ? recordEvent(env, { memberSub: row.member_sub, scheduleId: row.id, status, post, startedAt, error }) : undefined;
+      post ? recordEvent(env, { memberSub: row.member_sub, scheduleId: row.id, status, post, startedAt, steps, error }) : undefined;
     try {
       const p = await open(env, row.id, row.payload);
       post = p.post;
       if (Date.now() > p.tokenExpiresAt) {
         throw new LinkedInError("Your LinkedIn sign-in expired before this post was due. Reconnect and schedule it again.", 401, "auth");
       }
-      const { urn } = await publish(p.token, env.LINKEDIN_VERSION, row.member_sub, p.post);
+      const { urn } = await publish(p.token, env.LINKEDIN_VERSION, row.member_sub, p.post, steps);
       await env.DB.prepare(
         `UPDATE scheduled_posts SET status = 'published', post_urn = ?, payload = '', error = NULL, updated_at = ? WHERE id = ?`,
       )
