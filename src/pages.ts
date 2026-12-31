@@ -38,6 +38,8 @@ button{font:inherit;font-weight:600;border-radius:999px;padding:12px 22px;cursor
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 button:focus-visible,a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 ul.checks{padding-left:20px}
+.choice{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:14px;cursor:pointer}
+.choice input{width:20px;height:20px;margin:2px 0 0;flex:none}
 footer{margin-top:48px;font-size:14px;color:var(--muted)}
 footer a{color:inherit}
 `;
@@ -149,6 +151,7 @@ export function privacyPage(site: Site): string {
 <h2>Storage and security</h2>
 <p>Sign-in records are kept in Cloudflare Workers KV. Your LinkedIn token is stored encrypted, with a key that only the matching Claude access token can unlock. Access tokens and codes are stored only as hashes. Posts you publish right away pass straight through to LinkedIn and their text isn't kept.</p>
 <p><strong>Posting stats:</strong> for each publishing attempt we keep the time, whether it worked, the type of post, how long each step took, any error message, and from the text only a short preview (up to 80 characters), its hashtags and its length, linked to your member id. We don't keep the full text for this. These records are deleted after 30 days.</p>
+<p><strong>AI work estimates (off unless you turn them on when connecting):</strong> with each post, the assistant sends the kinds of work it did, how many times, and roughly how many words it read and wrote. It sends numbers only, never your conversation, searches or files. They're kept with the posting stats and deleted after 30 days.</p>
 <p><strong>Scheduled posts</strong> are kept in a Cloudflare D1 database until they're published, together with a copy of your LinkedIn token so the post can go out while you're away. The post content and token are encrypted (AES-256-GCM). Only a short preview, the time and the status are stored unencrypted, so the post can be listed. Once a post is published, cancelled or fails, the encrypted content and token are deleted.</p>
 
 <h2>Sharing</h2>
@@ -198,6 +201,7 @@ ${
 <p class="muted">It can't read your feed, messages or connections. Next, LinkedIn will ask you to sign in and confirm.</p>
 <form method="post" action="/authorize">
 <input type="hidden" name="handle" value="${esc(handle)}">
+<label class="choice"><input type="checkbox" name="share_work" value="yes"> <span><strong>Estimate the AI work behind my posts</strong> (optional)<br><span class="muted">For each post, the assistant sends rough counts, such as 4 searches and 6,000 words read, so ${esc(site.appName)} can chart it. It never sends your conversation. Reconnect to change this.</span></span></label>
 <div class="actions">
 <button class="primary" name="decision" value="approve" type="submit">Continue to LinkedIn</button>
 <button name="decision" value="deny" type="submit">Cancel</button>

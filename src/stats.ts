@@ -3,7 +3,7 @@
  * by the show_postline_stats tool.
  */
 import type { PostRequest } from "./publish";
-import type { EventStatus, Parts, PostDetail, PostEvent, Stats, Step } from "./stats-types";
+import type { AiWork, EventStatus, Parts, PostDetail, PostEvent, Stats, Step } from "./stats-types";
 
 export const EVENTS_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS post_events (
@@ -30,7 +30,7 @@ export const previewOf = (text: string) => {
 };
 
 /** What we keep about a post's text: sizes, hashtags and a short preview. */
-export function describeText(text: string): Omit<PostDetail, "steps"> {
+export function describeText(text: string): Omit<PostDetail, "steps" | "work"> {
   const links = text.match(/https?:\/\/\S+/g) ?? [];
   const rest = text.replace(/https?:\/\/\S+/g, "");
   const hashtags = rest.match(/#[\p{L}\p{N}_]+/gu) ?? [];
@@ -57,7 +57,7 @@ export function formatOf(p: PostRequest): string {
 /** Saves one attempt. Stats must never break posting, so errors are only logged. */
 export async function recordEvent(
   env: Env,
-  e: { memberSub: string; scheduleId?: string; status: EventStatus; post: PostRequest; startedAt: number; steps: Step[]; error?: string },
+  e: { memberSub: string; scheduleId?: string; status: EventStatus; post: PostRequest; startedAt: number; steps: Step[]; work?: AiWork[]; error?: string },
 ): Promise<void> {
   try {
     const now = Date.now();
@@ -65,7 +65,7 @@ export async function recordEvent(
       `INSERT INTO post_events (id, member_sub, schedule_id, at, status, format, duration_ms, error, detail)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(crypto.randomUUID(), e.memberSub, e.scheduleId ?? null, now, e.status, formatOf(e.post), now - e.startedAt, e.error ?? null, JSON.stringify({ ...describeText(e.post.text), steps: e.steps.slice(0, 40) }))
+      .bind(crypto.randomUUID(), e.memberSub, e.scheduleId ?? null, now, e.status, formatOf(e.post), now - e.startedAt, e.error ?? null, JSON.stringify({ ...describeText(e.post.text), steps: e.steps.slice(0, 40), work: e.work }))
       .run();
   } catch (err) {
     console.error("recording stats failed", err instanceof Error ? err.message : err);
@@ -73,7 +73,7 @@ export async function recordEvent(
 }
 
 /** Reads the last `days` days. Call ensureSchema first. */
-export async function readStats(env: Env, memberSub: string, days: number): Promise<Omit<Stats, "account" | "signInExpiresAt">> {
+export async function readStats(env: Env, memberSub: string, days: number): Promise<Omit<Stats, "account" | "signInExpiresAt" | "sharesWork">> {
   const now = Date.now();
   const since = now - days * 86_400_000;
   const [events, older, upcoming] = await env.DB.batch<Record<string, unknown>>([

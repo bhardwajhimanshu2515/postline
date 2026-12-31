@@ -16,7 +16,17 @@ export interface Step {
   ok: boolean;
 }
 
+/** One kind of work the assistant says it did for a post. Counts only, never content. */
+export interface AiWork {
+  step: "web_search" | "read_page" | "read_file" | "draft" | "design" | "other";
+  count: number;
+  words_read: number;
+  words_written: number;
+}
+
 export interface PostDetail {
+  /** Reported by the assistant, only if the user turned this on. */
+  work?: AiWork[];
   preview: string;
   hashtags: string[];
   chars: Parts;
@@ -40,6 +50,8 @@ export interface Stats {
   generatedAt: number;
   account: string;
   signInExpiresAt: number;
+  /** Whether the user agreed to work estimates when connecting. */
+  sharesWork: boolean;
   published: number;
   failed: number;
   retried: number;

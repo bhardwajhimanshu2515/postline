@@ -7,7 +7,7 @@ import { LinkedInError, deletePost, getMember, postUrl, updatePostText, type Pol
 import { type PostRequest, attachmentProblem, publish } from "./publish";
 import { toCommentary } from "./littletext";
 import { readStats, recordEvent } from "./stats";
-import type { Stats, Step } from "./stats-types";
+import type { AiWork, Stats, Step } from "./stats-types";
 import statsHtml from "../dist-ui/stats.html";
 import {
   MAX_SCHEDULE_DAYS,
@@ -174,11 +174,37 @@ function describeStats(d: Stats): string {
   if (tokens.length) {
     lines.push(`Post text: about ${tokens.reduce((a, e) => a + e.detail!.tokens.body + e.detail!.tokens.hashtags + e.detail!.tokens.links, 0)} tokens across ${tokens.length} posts (estimated from length; not the assistant's usage).`);
   }
+  const work = d.events.filter((e) => e.status === "published").flatMap((e) => e.detail?.work ?? []);
+  if (work.length) lines.push(`AI work behind these posts: about ${workTokens(work)} tokens read and written (estimated from the assistant's own report; real usage is usually higher).`);
   for (const e of d.events.filter((e) => e.error).slice(-5)) lines.push(`${new Date(e.at).toISOString().slice(0, 16)}Z ${e.status}: ${e.error}`);
   return lines.join("\n");
 }
 
+const workField = {
+  ai_work: z
+    .array(
+      z.object({
+        step: z.enum(["web_search", "read_page", "read_file", "draft", "design", "other"]),
+        count: z.number().int().min(1).max(500).describe("How many times you did this."),
+        words_read: z.number().int().min(0).max(2_000_000).default(0).describe("About how many words you read in total."),
+        words_written: z.number().int().min(0).max(500_000).default(0).describe("About how many words you wrote in total."),
+      }),
+    )
+    .max(12)
+    .optional()
+    .describe(
+      "The user turned on work estimates. Report the kinds of work you did in this conversation to make THIS post, one entry per kind, with honest rough numbers. Leave it out if you did none or can't tell. Numbers only: never topics, queries, links or anything the user said.",
+    ),
+};
+
+/** Words to tokens: about 4 tokens for every 3 words. */
+const workTokens = (w: AiWork[]) => Math.round((w.reduce((a, x) => a + x.words_read + x.words_written, 0) * 4) / 3);
+
 export function createServer(): McpServer {
+  // The ai_work input exists only for people who agreed to it when connecting.
+  const sharesWork = (getMcpAuthContext()?.props as Partial<GrantProps> | undefined)?.shareWork === true;
+  const fields = sharesWork ? { ...postFields, ...workField } : postFields;
+  const workOf = (args: object) => (sharesWork ? (args as { ai_work?: AiWork[] }).ai_work : undefined);
   const server = new McpServer({ name: env.APP_NAME || "Postline", version: "1.3.0" });
 
   // ------------------------------------------------------------ profile
@@ -217,7 +243,7 @@ export function createServer(): McpServer {
         FORMAT_NOTE,
         "Returns the post URL and its id (needed to delete it).",
       ].join(" "),
-      inputSchema: z.object(postFields),
+      inputSchema: z.object(fields),
       annotations: {
         title: "Publish LinkedIn post now",
         readOnlyHint: false,
@@ -236,10 +262,10 @@ export function createServer(): McpServer {
         await ensureSchema(env).catch(() => undefined); // stats only; posting doesn't need it
         const { urn, url } = await publish(s.linkedinToken, env.LINKEDIN_VERSION, s.sub, req, steps).catch(async (e) => {
           const error = e instanceof LinkedInError ? e.message : "Unexpected error while publishing.";
-          await recordEvent(env, { memberSub: s.sub, status: "failed", post: req, startedAt, steps, error });
+          await recordEvent(env, { memberSub: s.sub, status: "failed", post: req, startedAt, steps, work: workOf(args), error });
           throw e;
         });
-        await recordEvent(env, { memberSub: s.sub, status: "published", post: req, startedAt, steps });
+        await recordEvent(env, { memberSub: s.sub, status: "published", post: req, startedAt, steps, work: workOf(args) });
         return ok(
           [
             `Posted to LinkedIn as ${s.name} (${args.visibility === "CONNECTIONS" ? "connections only" : "public"}).`,
@@ -265,7 +291,7 @@ export function createServer(): McpServer {
         "Returns a schedule id (sp_…) for list_scheduled_linkedin_posts and cancel_scheduled_linkedin_post.",
       ].join(" "),
       inputSchema: z.object({
-        ...postFields,
+        ...fields,
         publish_at: z.string().describe("When to publish: ISO 8601 with UTC offset, e.g. 2026-11-08T09:00:00+05:30"),
       }),
       annotations: {
@@ -325,6 +351,7 @@ export function createServer(): McpServer {
           token: s.linkedinToken,
           tokenExpiresAt: s.linkedinTokenExpiresAt,
           post: req,
+          work: workOf(args),
         });
         return ok(
           [
@@ -412,7 +439,7 @@ export function createServer(): McpServer {
       const result = await run(async () => {
         const s = session();
         await ensureSchema(env);
-        data = { ...(await readStats(env, s.sub, days)), account: s.name, signInExpiresAt: s.linkedinTokenExpiresAt };
+        data = { ...(await readStats(env, s.sub, days)), account: s.name, signInExpiresAt: s.linkedinTokenExpiresAt, sharesWork };
         return ok(describeStats(data));
       });
       return data ? { ...result, structuredContent: { ...data } } : result;

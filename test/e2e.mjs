@@ -102,7 +102,7 @@ async function mcp(method, params = {}, token = accessToken) {
 const callTool = async (name, args) => (await mcp("tools/call", { name, arguments: args })).body?.result;
 const textOf = (r) => r?.content?.map((c) => c.text).join("\n") ?? "";
 
-async function authorizeOnce(decision = "approve") {
+async function authorizeOnce(decision = "approve", extra = {}) {
   const q = new URLSearchParams({
     response_type: "code",
     client_id: clientId,
@@ -121,7 +121,7 @@ async function authorizeOnce(decision = "approve") {
   const post = await req("/authorize", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE },
-    body: new URLSearchParams({ handle, decision }),
+    body: new URLSearchParams({ handle, decision, ...extra }),
   });
   return { page, html, post };
 }
@@ -186,6 +186,11 @@ try {
     const back = await req(`/callback?error=user_cancelled_login&state=${li.searchParams.get("state")}`);
     assert.equal(back.status, 302);
     assert.equal(new URL(back.headers.get("location")).searchParams.get("error"), "access_denied");
+  });
+
+  await step("consent page offers work estimates, off by default", async () => {
+    const { html } = await authorizeOnce("deny");
+    assert.match(html, /name="share_work" value="yes">/);
   });
 
   let claudeCode;
@@ -580,6 +585,43 @@ try {
       "schedule_linkedin_post",
       "show_postline_stats",
     ]);
+  });
+
+  await step("ai_work isn't offered or stored without consent", async () => {
+    const tool = (await mcp("tools/list")).body.result.tools.find((x) => x.name === "schedule_linkedin_post");
+    assert.equal(tool.inputSchema.properties.ai_work, undefined);
+    await callTool("publish_linkedin_post", { text: "No consent", ai_work: [{ step: "draft", count: 1, words_written: 90 }] });
+    const d = (await callTool("show_postline_stats", {})).structuredContent;
+    assert.equal(d.sharesWork, false);
+    assert.ok(d.events.every((e) => !e.detail?.work));
+  });
+
+  await step("with consent: ai_work is accepted, scheduled, published and charted", async () => {
+    const { post } = await authorizeOnce("approve", { share_work: "yes" });
+    const state = new URL(post.headers.get("location")).searchParams.get("state");
+    const back = await req(`/callback?code=good-code&state=${state}`);
+    const code = new URL(back.headers.get("location")).searchParams.get("code");
+    const res = await req("/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier, resource: `${BASE}/mcp` }),
+    });
+    accessToken = (await res.json()).access_token;
+    const tool = (await mcp("tools/list")).body.result.tools.find((x) => x.name === "schedule_linkedin_post");
+    assert.ok(tool.inputSchema.properties.ai_work);
+    const r = await callTool("schedule_linkedin_post", {
+      text: "Researched post",
+      publish_at: isoIn(1_000),
+      ai_work: [{ step: "web_search", count: 4, words_read: 6000 }, { step: "draft", count: 2, words_written: 300 }],
+    });
+    assert.ok(!r.isError, textOf(r));
+    await new Promise((r) => setTimeout(r, 1500));
+    await runCron();
+    const s = await callTool("show_postline_stats", {});
+    const ev = s.structuredContent.events.find((e) => e.detail?.preview === "Researched post");
+    assert.deepEqual(ev.detail.work[0], { step: "web_search", count: 4, words_read: 6000, words_written: 0 });
+    assert.equal(s.structuredContent.sharesWork, true);
+    assert.match(textOf(s), /about 8400 tokens/);
   });
 
   await step("bad bearer token is refused", async () => {

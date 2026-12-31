@@ -42,6 +42,8 @@ export interface GrantProps {
   linkedinToken: string;
   /** Epoch ms when the LinkedIn access token stops working. */
   linkedinTokenExpiresAt: number;
+  /** The user agreed that the assistant may report step counts for each post. */
+  shareWork?: boolean;
   [key: string]: unknown;
 }
 

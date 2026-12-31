@@ -76,7 +76,7 @@ async function submitConsent(request: Request, env: Env, _s: ReturnType<typeof s
   }
 
   const approved = await oauth.approveConsent(request, handle, { scope: [SCOPE_POST] });
-  const { state, headers } = await oauth.beginUpstream(approved.request, { data: {}, headers: approved.headers });
+  const { state, headers } = await oauth.beginUpstream(approved.request, { data: { shareWork: form.get("share_work") === "yes" }, headers: approved.headers });
   headers.set(
     "Location",
     authorizeUrl({ clientId: env.LINKEDIN_CLIENT_ID, redirectUri: callbackUrl(request), state }),
@@ -88,7 +88,7 @@ async function submitConsent(request: Request, env: Env, _s: ReturnType<typeof s
 async function linkedinCallback(request: Request, env: Env, _s: ReturnType<typeof site>) {
   const oauth = env.OAUTH_PROVIDER;
   const params = new URL(request.url).searchParams;
-  const { request: original, headers } = await oauth.finishUpstream(request);
+  const { request: original, data, headers } = await oauth.finishUpstream<{ shareWork?: boolean }>(request);
 
   const code = params.get("code");
   if (params.get("error") || !code) {
@@ -117,6 +117,7 @@ async function linkedinCallback(request: Request, env: Env, _s: ReturnType<typeo
     picture: member.picture,
     linkedinToken: token.accessToken,
     linkedinTokenExpiresAt: token.expiresAt,
+    shareWork: data?.shareWork === true,
   };
   // Reconnecting renews the token for posts already scheduled.
   await refreshPendingTokens(env, member.sub, token.accessToken, token.expiresAt);

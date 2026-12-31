@@ -6,7 +6,7 @@
 import { LinkedInError } from "./linkedin";
 import { type PostRequest, publish } from "./publish";
 import { EVENTS_SCHEMA, previewOf, recordEvent } from "./stats";
-import type { Step } from "./stats-types";
+import type { AiWork, Step } from "./stats-types";
 
 export const MAX_SCHEDULE_DAYS = 59;
 
@@ -14,6 +14,7 @@ interface Payload {
   token: string;
   tokenExpiresAt: number;
   post: PostRequest;
+  work?: AiWork[];
 }
 
 export interface ScheduledRow {
@@ -122,12 +123,12 @@ const newId = () => `sp_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
 export async function createScheduled(
   env: Env,
-  opts: { memberSub: string; runAt: number; publishAt: string; token: string; tokenExpiresAt: number; post: PostRequest },
+  opts: { memberSub: string; runAt: number; publishAt: string; token: string; tokenExpiresAt: number; post: PostRequest; work?: AiWork[] },
 ): Promise<ScheduledRow> {
   await ensureSchema(env);
   const id = newId();
   const now = Date.now();
-  const payload = await seal(env, id, { token: opts.token, tokenExpiresAt: opts.tokenExpiresAt, post: opts.post });
+  const payload = await seal(env, id, { token: opts.token, tokenExpiresAt: opts.tokenExpiresAt, post: opts.post, work: opts.work });
   const row: ScheduledRow = {
     id,
     member_sub: opts.memberSub,
@@ -247,11 +248,13 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
     const startedAt = Date.now();
     let post: PostRequest | undefined;
     const steps: Step[] = [];
+    let work: AiWork[] | undefined;
     const record = (status: "published" | "failed" | "retried", error?: string) =>
-      post ? recordEvent(env, { memberSub: row.member_sub, scheduleId: row.id, status, post, startedAt, steps, error }) : undefined;
+      post ? recordEvent(env, { memberSub: row.member_sub, scheduleId: row.id, status, post, startedAt, steps, work, error }) : undefined;
     try {
       const p = await open(env, row.id, row.payload);
       post = p.post;
+      work = p.work;
       if (Date.now() > p.tokenExpiresAt) {
         throw new LinkedInError("Your LinkedIn sign-in expired before this post was due. Reconnect and schedule it again.", 401, "auth");
       }
