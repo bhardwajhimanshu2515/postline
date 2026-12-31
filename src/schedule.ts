@@ -5,6 +5,7 @@
  */
 import { LinkedInError } from "./linkedin";
 import { type PostRequest, publish } from "./publish";
+import { EVENTS_SCHEMA, recordEvent } from "./stats";
 
 export const MAX_SCHEDULE_DAYS = 59;
 
@@ -90,7 +91,7 @@ export function formatLike(ms: number, publishAt: string): string {
 
 // ---------------------------------------------------------------- schema
 
-// Same SQL as migrations/0001_scheduled_posts.sql. Running it on first use
+// Same SQL as the files in migrations/. Running it on first use
 // means a fresh database needs no manual migration step.
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS scheduled_posts (
@@ -100,6 +101,7 @@ const SCHEMA = [
      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_posts (status, run_at)`,
   `CREATE INDEX IF NOT EXISTS idx_scheduled_member ON scheduled_posts (member_sub, run_at)`,
+  ...EVENTS_SCHEMA,
 ];
 let schemaReady: Promise<void> | undefined;
 
@@ -245,8 +247,13 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
     .all<ScheduledRow>();
 
   for (const row of due) {
+    const startedAt = Date.now();
+    let post: PostRequest | undefined;
+    const record = (status: "published" | "failed" | "retried", error?: string) =>
+      post ? recordEvent(env, { memberSub: row.member_sub, scheduleId: row.id, status, post, startedAt, error }) : undefined;
     try {
       const p = await open(env, row.id, row.payload);
+      post = p.post;
       if (Date.now() > p.tokenExpiresAt) {
         throw new LinkedInError("Your LinkedIn sign-in expired before this post was due. Reconnect and schedule it again.", 401, "auth");
       }
@@ -257,6 +264,7 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
         .bind(urn, Date.now(), row.id)
         .run();
       stats.published++;
+      await record("published");
     } catch (e) {
       const err = e instanceof LinkedInError ? e : null;
       const retryable = !err || err.kind === "upstream" || err.kind === "rate_limit";
@@ -268,11 +276,13 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
           .bind(Date.now() + delay, `Retrying: ${message}`, Date.now(), row.id)
           .run();
         stats.retried++;
+        await record("retried", message);
       } else {
         await env.DB.prepare(`UPDATE scheduled_posts SET status = 'failed', payload = '', error = ?, updated_at = ? WHERE id = ?`)
           .bind(message, Date.now(), row.id)
           .run();
         stats.failed++;
+        await record("failed", message);
       }
     }
   }
@@ -283,6 +293,8 @@ export async function runDuePosts(env: Env): Promise<{ published: number; failed
   )
     .bind(now - 30 * 86_400_000)
     .run();
+
+  await env.DB.prepare(`DELETE FROM post_events WHERE at < ?`).bind(now - 30 * 86_400_000).run();
 
   return stats;
 }

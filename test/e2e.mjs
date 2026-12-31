@@ -541,7 +541,30 @@ try {
     assert.match(textOf(r), /already published[\s\S]*delete_linkedin_post/);
   });
 
-  await step("tools/list has all 7 tools", async () => {
+  await step("show_postline_stats: counts, estimate, errors, chart view", async () => {
+    const r = await callTool("show_postline_stats", { days: 7 });
+    assert.ok(!r.isError, textOf(r));
+    const d = r.structuredContent;
+    assert.equal(d.account, "Test Member");
+    assert.ok(d.published >= 8 && d.failed >= 2, textOf(r));
+    assert.equal(d.retried, 1);
+    assert.ok(d.upcoming.some((u) => u.preview === "Far away post"));
+    const ev = d.events.filter((e) => e.status === "published");
+    assert.ok(ev.every((e) => e.textTokens > 0 && e.durationMs >= 0));
+    assert.ok(ev.some((e) => e.format === "poll") && ev.some((e) => e.format === "carousel"));
+    assert.equal(d.events.filter((e) => e.status === "published" && e.format === "unknown").length, 0, "no post counted twice");
+    assert.match(textOf(r), /not the assistant's usage/);
+    assert.ok(!JSON.stringify(d).includes("li-token"));
+    assert.ok(!JSON.stringify(d.events).includes("Quick poll"), "post text isn't kept");
+    const tool = (await mcp("tools/list")).body.result.tools.find((t) => t.name === "show_postline_stats");
+    assert.equal(tool._meta.ui.resourceUri, "ui://postline/stats.html");
+    const res = (await mcp("resources/read", { uri: tool._meta.ui.resourceUri })).body.result.contents[0];
+    assert.equal(res.mimeType, "text/html;profile=mcp-app");
+    assert.match(res.text, /<div id="root">/);
+    if (process.env.SAVE_STATS) fs.writeFileSync(process.env.SAVE_STATS, JSON.stringify(r));
+  });
+
+  await step("tools/list has all 8 tools", async () => {
     const list = await mcp("tools/list");
     assert.deepEqual(list.body.result.tools.map((t) => t.name).sort(), [
       "cancel_scheduled_linkedin_post",
@@ -551,6 +574,7 @@ try {
       "list_scheduled_linkedin_posts",
       "publish_linkedin_post",
       "schedule_linkedin_post",
+      "show_postline_stats",
     ]);
   });
 

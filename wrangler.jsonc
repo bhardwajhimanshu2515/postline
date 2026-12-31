@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "postline",
   "main": "src/index.ts",
+  // Bundles the stats charts (ui/) into one HTML file the Worker serves to the chat.
+  "build": { "command": "npm run build:ui", "watch_dir": "ui" },
   "compatibility_date": "2026-06-11",
   // nodejs_compat: needed by the MCP handler (AsyncLocalStorage).
   // global_fetch_strictly_public: outbound fetches (image downloads, client

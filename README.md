@@ -11,6 +11,7 @@ It runs on Cloudflare Workers (the free plan is enough). Scheduled posts are pub
   - `list_scheduled_linkedin_posts` (read-only): upcoming posts, plus ones published, failed or cancelled in the last 7 days
   - `cancel_scheduled_linkedin_post` (destructive)
   - `delete_linkedin_post` (destructive)
+  - `show_postline_stats` (read-only): charts in the chat, drawn with [tokencharts](https://github.com/bhardwajhimanshu2515/tokencharts): posts, errors, retries, time to publish and the estimated token size of the post text. The assistant's own token usage isn't visible to MCP servers, so it isn't shown
 - **Scheduling:** Posts are stored in Cloudflare D1, with the post content and LinkedIn token encrypted (AES-256-GCM). A Cron Trigger runs every minute, claims due posts atomically so nothing double-posts, and retries 3 times if LinkedIn is down.
 - **Sign-in:** OAuth 2.1 for Claude, then LinkedIn OAuth with the self-serve scopes `openid profile w_member_social`. No LinkedIn partner approval is needed.
 - **Pages:** `/` is the docs page and `/privacy` is the privacy policy. The directory submission asks for both URLs.

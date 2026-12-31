@@ -100,6 +100,7 @@ export function docsPage(site: Site): string {
 <tr><td><code>schedule_linkedin_post</code></td><td>Saves a post to publish automatically at a set date and time, up to 59 days ahead. It goes out within about a minute of that time, even if Claude is closed.</td></tr>
 <tr><td><code>list_scheduled_linkedin_posts</code></td><td>Shows upcoming scheduled posts, plus ones published, failed or cancelled in the last 7 days. Read-only.</td></tr>
 <tr><td><code>cancel_scheduled_linkedin_post</code></td><td>Cancels a scheduled post before it goes out.</td></tr>
+<tr><td><code>show_postline_stats</code></td><td>Shows charts in the chat: posts published, failed and retried, errors, time to publish, and the estimated size of your post text in tokens. Read-only.</td></tr>
 <tr><td><code>edit_linkedin_post</code></td><td>Changes the text of a post you published. LinkedIn doesn't allow changing its media or poll.</td></tr>
 <tr><td><code>delete_linkedin_post</code></td><td>Deletes a post this connector published, using its post id.</td></tr>
 </table>
@@ -132,7 +133,7 @@ export function privacyPage(site: Site): string {
     `${site.appName} privacy policy`,
     `
 <h1>Privacy policy</h1>
-<p class="lead">Last updated 7 November 2026. ${esc(site.appName)} is run by ${esc(site.operator)}.</p>
+<p class="lead">Last updated 31 December 2026. ${esc(site.appName)} is run by ${esc(site.operator)}.</p>
 
 <h2>What we collect</h2>
 <ul>
@@ -146,7 +147,8 @@ export function privacyPage(site: Site): string {
 <p>Only to do what you ask: publish, schedule, cancel or delete a post on your profile, and show which account is connected. We don't sell data, use it for advertising, or use it to train AI models.</p>
 
 <h2>Storage and security</h2>
-<p>Sign-in records are kept in Cloudflare Workers KV. Your LinkedIn token is stored encrypted, with a key that only the matching Claude access token can unlock. Access tokens and codes are stored only as hashes. Posts you publish right away pass straight through to LinkedIn and aren't kept.</p>
+<p>Sign-in records are kept in Cloudflare Workers KV. Your LinkedIn token is stored encrypted, with a key that only the matching Claude access token can unlock. Access tokens and codes are stored only as hashes. Posts you publish right away pass straight through to LinkedIn and their text isn't kept.</p>
+<p><strong>Posting stats:</strong> for each publishing attempt we keep the time, whether it worked, the type of post, how long it took, an estimate of the text's length in tokens and any error message, linked to your member id. We don't keep the post text for this. These records are deleted after 30 days.</p>
 <p><strong>Scheduled posts</strong> are kept in a Cloudflare D1 database until they're published, together with a copy of your LinkedIn token so the post can go out while you're away. The post content and token are encrypted (AES-256-GCM). Only a short preview, the time and the status are stored unencrypted, so the post can be listed. Once a post is published, cancelled or fails, the encrypted content and token are deleted.</p>
 
 <h2>Sharing</h2>
